@@ -73,6 +73,7 @@ installs Tincture in it as a systemd service. Override any of the defaults:
 
 ```bash
 CTID=150 STORAGE=local-zfs BRIDGE=vmbr0 IP=192.168.1.50/24 GW=192.168.1.1 DISK_GB=16 \
+  NAMESERVER="192.168.1.53" SEARCHDOMAIN=home.example.com TAGS="media;tincture" \
   bash -c "$(curl -fsSL https://raw.githubusercontent.com/grioghar/tincture/main/deploy/proxmox/create-lxc.sh)"
 ```
 

@@ -5,7 +5,8 @@
 #   bash -c "$(curl -fsSL https://raw.githubusercontent.com/grioghar/tincture/main/deploy/proxmox/create-lxc.sh)"
 #
 # Override any default with environment variables, e.g.
-#   CTID=150 STORAGE=local-zfs BRIDGE=vmbr1 IP=192.168.1.50/24 GW=192.168.1.1 bash create-lxc.sh
+#   CTID=150 STORAGE=local-zfs BRIDGE=vmbr1 IP=192.168.1.50/24 GW=192.168.1.1 \
+#   NAMESERVER="192.168.1.53" SEARCHDOMAIN=home.example.com bash create-lxc.sh
 set -euo pipefail
 
 CTID="${CTID:-$(pvesh get /cluster/nextid)}"
@@ -19,6 +20,9 @@ BRIDGE="${BRIDGE:-vmbr0}"
 IP="${IP:-dhcp}"                         # or a CIDR like 192.168.1.50/24
 GW="${GW:-}"
 VLAN="${VLAN:-}"
+NAMESERVER="${NAMESERVER:-}"             # e.g. "192.168.1.53 192.168.1.54" (default: host's)
+SEARCHDOMAIN="${SEARCHDOMAIN:-}"         # e.g. home.example.com
+TAGS="${TAGS:-tincture}"                 # Proxmox tags, ;-separated
 INSTALL_URL="${INSTALL_URL:-https://raw.githubusercontent.com/grioghar/tincture/main/deploy/lxc/install.sh}"
 
 command -v pct >/dev/null || { echo "Run this on a Proxmox VE host." >&2; exit 1; }
@@ -35,6 +39,15 @@ NET="name=eth0,bridge=${BRIDGE},ip=${IP}"
 [ -n "$GW" ] && NET="${NET},gw=${GW}"
 [ -n "$VLAN" ] && NET="${NET},tag=${VLAN}"
 
+EXTRA=()
+[ -n "$NAMESERVER" ] && EXTRA+=(--nameserver "$NAMESERVER")
+[ -n "$SEARCHDOMAIN" ] && EXTRA+=(--searchdomain "$SEARCHDOMAIN")
+[ -n "$TAGS" ] && EXTRA+=(--tags "$TAGS")
+
+if pct status "$CTID" >/dev/null 2>&1; then
+  echo "CT ${CTID} already exists; pick another CTID." >&2; exit 1
+fi
+
 echo "==> Creating CT ${CTID} (${HOSTNAME})"
 pct create "$CTID" "${TEMPLATE_STORAGE}:vztmpl/${TEMPLATE}" \
   --hostname "$HOSTNAME" \
@@ -43,6 +56,7 @@ pct create "$CTID" "${TEMPLATE_STORAGE}:vztmpl/${TEMPLATE}" \
   --net0 "$NET" \
   --unprivileged 1 --features nesting=1 \
   --onboot 1 --start 1 \
+  "${EXTRA[@]}" \
   --description "Tincture: extract audio from social media posts. https://github.com/grioghar/tincture"
 
 echo "==> Waiting for the network"
