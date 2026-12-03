@@ -3,6 +3,8 @@
 # Run as root:  bash install.sh
 # Re-running it upgrades the app in place and keeps your data and settings.
 set -euo pipefail
+# Don't inherit a locale the container lacks (e.g. forwarded over SSH).
+export LC_ALL=C.UTF-8 LANG=C.UTF-8 LANGUAGE=
 
 REPO_URL="${TINCTURE_REPO:-https://github.com/grioghar/tincture.git}"
 BRANCH="${TINCTURE_BRANCH:-main}"

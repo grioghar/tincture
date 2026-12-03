@@ -66,8 +66,8 @@ for _ in $(seq 1 30); do
 done
 
 echo "==> Installing Tincture inside CT ${CTID}"
-pct exec "$CTID" -- bash -c "apt-get update -qq && apt-get install -y -qq curl ca-certificates >/dev/null"
-pct exec "$CTID" -- bash -c "curl -fsSL '$INSTALL_URL' | bash"
+pct exec "$CTID" -- env LC_ALL=C.UTF-8 LANG=C.UTF-8 bash -c "apt-get update -qq && apt-get install -y -qq curl ca-certificates >/dev/null"
+pct exec "$CTID" -- env LC_ALL=C.UTF-8 LANG=C.UTF-8 bash -c "curl -fsSL '$INSTALL_URL' | bash"
 
 echo
 echo "Done. Point tincture.grio.co at this container through your reverse proxy (port 8080)."
