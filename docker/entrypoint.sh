@@ -5,7 +5,7 @@ set -e
 # unless TINCTURE_YTDLP_AUTO_UPDATE=false.
 if [ "${TINCTURE_YTDLP_AUTO_UPDATE:-true}" != "false" ]; then
   echo "Updating yt-dlp…"
-  pip install --quiet --upgrade "yt-dlp[default]" || echo "yt-dlp update failed; continuing with the installed version"
+  pip install --quiet --upgrade "yt-dlp[default,curl-cffi]" || echo "yt-dlp update failed; continuing with the installed version"
 fi
 
 exec uvicorn app.main:app \

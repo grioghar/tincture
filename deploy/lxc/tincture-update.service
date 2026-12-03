@@ -5,5 +5,5 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/opt/tincture/.venv/bin/pip install --quiet --upgrade "yt-dlp[default]"
+ExecStart=/opt/tincture/.venv/bin/pip install --quiet --upgrade "yt-dlp[default,curl-cffi]"
 ExecStartPost=/bin/systemctl try-restart tincture.service
