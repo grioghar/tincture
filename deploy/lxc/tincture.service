@@ -1,0 +1,31 @@
+[Unit]
+Description=Tincture: extract audio from social media posts
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=tincture
+Group=tincture
+WorkingDirectory=/opt/tincture
+Environment=TINCTURE_DATA_DIR=/var/lib/tincture
+Environment=TINCTURE_HOST=0.0.0.0
+Environment=TINCTURE_PORT=8080
+EnvironmentFile=-/etc/tincture/tincture.env
+Environment=PATH=/opt/tincture/.venv/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/bin/sh -c 'exec /opt/tincture/.venv/bin/uvicorn app.main:app --host "$TINCTURE_HOST" --port "$TINCTURE_PORT" --proxy-headers --forwarded-allow-ips="${TINCTURE_TRUSTED_PROXIES:-*}" --no-server-header'
+Restart=on-failure
+RestartSec=5
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/tincture
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target

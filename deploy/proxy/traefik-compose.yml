@@ -1,0 +1,19 @@
+# Docker Compose override for a host that already runs Traefik.
+# Usage: docker compose -f docker-compose.yml -f deploy/proxy/traefik-compose.yml up -d
+# Assumes a Traefik entrypoint "websecure", a cert resolver "letsencrypt"
+# and an external Docker network "proxy" that Traefik is attached to. Rename to match yours.
+services:
+  tincture:
+    ports: !reset []
+    networks: [proxy]
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=proxy
+      - traefik.http.routers.tincture.rule=Host(`tincture.grio.co`)
+      - traefik.http.routers.tincture.entrypoints=websecure
+      - traefik.http.routers.tincture.tls.certresolver=letsencrypt
+      - traefik.http.services.tincture.loadbalancer.server.port=8080
+
+networks:
+  proxy:
+    external: true

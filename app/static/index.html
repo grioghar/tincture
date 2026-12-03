@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tincture</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="drop-overlay" hidden><div>Drop a .txt or .json file of links</div></div>
+
+  <section id="login" class="login" hidden>
+    <form id="login-form" class="card login-card">
+      <img src="/favicon.svg" alt="" width="48" height="48">
+      <h1>Tincture</h1>
+      <input id="login-password" type="password" placeholder="Password" autocomplete="current-password" required>
+      <button class="btn primary" type="submit">Sign in</button>
+      <p id="login-error" class="error-text" hidden></p>
+    </form>
+  </section>
+
+  <div id="app" hidden>
+    <header class="top">
+      <div class="brand">
+        <img src="/favicon.svg" alt="" width="32" height="32">
+        <div>
+          <h1>Tincture</h1>
+          <p class="sub">Extract the audio from a social media post.</p>
+        </div>
+      </div>
+      <div class="top-actions">
+        <button class="btn ghost" id="open-settings" title="Settings">⚙ Settings</button>
+        <button class="btn ghost" id="logout" hidden>Sign out</button>
+      </div>
+    </header>
+
+    <main>
+      <form id="submit-form" class="card submit">
+        <label for="links" class="visually-hidden">Links</label>
+        <textarea id="links" rows="3" spellcheck="false"
+          placeholder="Paste a link, a list of links, or a JSON blob…&#10;https://www.instagram.com/reel/…&#10;https://x.com/…/status/…"></textarea>
+        <div class="submit-row">
+          <div class="pickers">
+            <select id="format" aria-label="Format"></select>
+            <select id="quality" aria-label="Quality"></select>
+            <span id="format-hint" class="hint"></span>
+          </div>
+          <div class="submit-buttons">
+            <label class="btn ghost file-btn">
+              Upload .txt / .json
+              <input id="file" type="file" accept=".txt,.json,.csv,.md,text/plain,application/json" hidden>
+            </label>
+            <button class="btn primary" type="submit" id="submit-btn">Extract audio</button>
+          </div>
+        </div>
+        <p id="submit-msg" class="msg" hidden></p>
+      </form>
+
+      <section class="list-head">
+        <div class="tabs" role="tablist">
+          <button class="tab active" data-filter="all">All <span id="count-all"></span></button>
+          <button class="tab" data-filter="ready">Ready <span id="count-ready"></span></button>
+          <button class="tab" data-filter="active">Working <span id="count-active"></span></button>
+          <button class="tab" data-filter="failed">Failed <span id="count-failed"></span></button>
+          <button class="tab" data-filter="expired">Expired <span id="count-expired"></span></button>
+        </div>
+        <div class="list-actions">
+          <input id="search" type="search" placeholder="Search…" aria-label="Search">
+          <button class="btn ghost" id="play-all">▶ Play all</button>
+          <a class="btn ghost" id="zip-all" href="/api/zip">⬇ Download all (.zip)</a>
+          <button class="btn ghost" id="clear-menu-btn">Clear…</button>
+        </div>
+      </section>
+
+      <ul id="items" class="items"></ul>
+      <div id="empty" class="empty" hidden>
+        <p>Nothing here yet.</p>
+        <p class="hint">Paste a link from Instagram, TikTok, X, YouTube, Facebook, Reddit, Threads, SoundCloud, and
+          <a href="https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md" target="_blank" rel="noopener">many more</a>.</p>
+      </div>
+    </main>
+
+    <footer id="player" class="player" hidden>
+      <img id="np-thumb" class="np-thumb" alt="">
+      <div class="np-info">
+        <div id="np-title" class="np-title"></div>
+        <div id="np-sub" class="np-sub"></div>
+      </div>
+      <div class="np-controls">
+        <button class="icon" id="np-prev" title="Previous">⏮</button>
+        <button class="icon" id="np-next" title="Next">⏭</button>
+      </div>
+      <audio id="audio" controls preload="metadata"></audio>
+      <button class="icon" id="np-close" title="Close player">✕</button>
+    </footer>
+  </div>
+
+  <dialog id="settings" class="card dialog">
+    <form method="dialog" id="settings-form">
+      <h2>Settings</h2>
+      <label class="field">
+        <span>Keep audio files for</span>
+        <div class="retention">
+          <input id="retention" type="number" min="0" max="8760" step="1"> <span>hours</span>
+        </div>
+        <div class="chips">
+          <button type="button" data-hours="1">1 h</button>
+          <button type="button" data-hours="24">24 h</button>
+          <button type="button" data-hours="72">3 days</button>
+          <button type="button" data-hours="168">7 days</button>
+          <button type="button" data-hours="720">30 days</button>
+          <button type="button" data-hours="0">Forever</button>
+        </div>
+        <small class="hint">After this, files are deleted and the entry stays in history (marked expired) for
+          <span id="history-days"></span> days so you can re-fetch it. Pinned items never expire.</small>
+      </label>
+      <label class="field">
+        <span>Default format</span>
+        <div class="pickers">
+          <select id="s-format"></select>
+          <select id="s-quality"></select>
+        </div>
+      </label>
+      <div class="field">
+        <span>Cookies (for private or login-walled posts)</span>
+        <div class="cookie-row">
+          <span id="cookie-status" class="hint"></span>
+          <label class="btn ghost file-btn">Upload cookies.txt<input id="cookie-file" type="file" accept=".txt" hidden></label>
+          <button type="button" class="btn ghost" id="cookie-remove">Remove</button>
+        </div>
+        <small class="hint">Export a Netscape-format cookies.txt from a browser that is signed in to the site
+          (e.g. with the “Get cookies.txt LOCALLY” extension). Use a throwaway account where possible.</small>
+      </div>
+      <p id="settings-msg" class="msg" hidden></p>
+      <div class="dialog-buttons">
+        <span id="version" class="hint"></span>
+        <button class="btn ghost" value="cancel" formnovalidate>Close</button>
+        <button class="btn primary" id="settings-save" value="save">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="clear-menu" class="card dialog small">
+    <form method="dialog">
+      <h2>Clear history</h2>
+      <button class="btn ghost wide" value="clear_failed">Remove failed items</button>
+      <button class="btn ghost wide" value="clear_expired">Remove expired items</button>
+      <button class="btn danger wide" value="clear_finished">Remove everything finished (keeps pinned)</button>
+      <button class="btn ghost wide" value="">Cancel</button>
+    </form>
+  </dialog>
+
+  <template id="item-tpl">
+    <li class="item">
+      <div class="thumb"><img loading="lazy" alt=""><button class="play" title="Play">▶</button></div>
+      <div class="body">
+        <div class="title-row">
+          <a class="title" target="_blank" rel="noopener noreferrer"></a>
+          <span class="badge"></span>
+        </div>
+        <div class="meta"></div>
+        <div class="bar" hidden><div></div></div>
+        <div class="err" hidden></div>
+      </div>
+      <div class="actions">
+        <a class="icon dl" title="Download">⬇</a>
+        <button class="icon pin" title="Keep forever">📌</button>
+        <button class="icon retry" title="Fetch again">↻</button>
+        <button class="icon del" title="Remove">✕</button>
+      </div>
+    </li>
+  </template>
+
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+# Caddy: automatic HTTPS for tincture.grio.co.
+# Change 192.168.1.50 to the LXC's IP (or "tincture:8080" if Caddy shares a Docker network with it).
+
+tincture.grio.co {
+	encode zstd gzip
+	reverse_proxy 192.168.1.50:8080
+}
+
+# LAN-only with a certificate from Caddy's internal CA instead of Let's Encrypt:
+# tincture.grio.co {
+# 	tls internal
+# 	reverse_proxy 192.168.1.50:8080
+# }

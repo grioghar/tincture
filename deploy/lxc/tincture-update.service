@@ -1,0 +1,9 @@
+[Unit]
+Description=Update yt-dlp for Tincture and restart it
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/tincture/.venv/bin/pip install --quiet --upgrade "yt-dlp[default]"
+ExecStartPost=/bin/systemctl try-restart tincture.service

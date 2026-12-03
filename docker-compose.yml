@@ -1,0 +1,19 @@
+services:
+  tincture:
+    image: ghcr.io/grioghar/tincture:latest
+    # To build locally instead of pulling: docker compose up -d --build
+    build: .
+    container_name: tincture
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      TZ: ${TZ:-UTC}
+    volumes:
+      - tincture-data:/data
+
+volumes:
+  tincture-data:
