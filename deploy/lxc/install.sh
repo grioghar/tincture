@@ -76,9 +76,13 @@ systemctl enable --quiet --now tincture-update.timer
 systemctl enable --quiet tincture.service
 systemctl restart tincture.service
 
-sleep 3
 port=$(grep -E '^TINCTURE_PORT=' "$ENV_FILE" | cut -d= -f2); port=${port:-8080}
-if curl -fsS "http://127.0.0.1:${port}/healthz" >/dev/null; then
+ok=""
+for _ in $(seq 1 30); do
+  curl -fsS "http://127.0.0.1:${port}/healthz" >/dev/null 2>&1 && { ok=1; break; }
+  sleep 2
+done
+if [ -n "$ok" ]; then
   ip=$(hostname -I | awk '{print $1}')
   echo
   echo "Tincture is running: http://${ip}:${port}"
