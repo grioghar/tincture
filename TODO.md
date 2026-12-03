@@ -5,8 +5,10 @@ Ideas and known gaps, roughly in priority order. PRs welcome.
 ## Next
 - [ ] Export the current playlist as `.m3u` (and an RSS/podcast feed of ready items).
 - [ ] Per-item retention override when submitting (e.g. "keep this batch for 7 days").
-- [ ] Trim/clip: optional start/end time per link.
-- [ ] Audio loudness normalization option (EBU R128 via ffmpeg `loudnorm`).
+- [ ] Profile avatars (upload an image or pick an emoji) and colour picker in the profile menu.
+- [ ] Delete a profile (and reassign or remove its videos).
+- [ ] "Download this person's files" zip from the History panel.
+- [ ] Two-pass loudness normalization (more accurate than the current single pass).
 - [ ] iOS/Android share-sheet integration: a documented Shortcut, plus a PWA manifest with `share_target`.
 - [ ] Show the yt-dlp version in Settings, with an "Update now" button.
 
@@ -17,6 +19,12 @@ Ideas and known gaps, roughly in priority order. PRs welcome.
 - [ ] Disk-usage indicator and a size cap in addition to the time limit.
 - [ ] Webhook / ntfy notification when a large batch finishes.
 - [ ] Simple API tokens for scripts, in addition to the browser login.
+
+## Done in 2.0
+- [x] Trim (start/end) per file.
+- [x] Loudness normalization (EBU R128).
+- [x] Sample rate, channels and bit-depth options.
+- [x] Profiles and a shared history.
 
 ## Housekeeping
 - [ ] Automated tests (URL parsing, expiry, API) in CI.

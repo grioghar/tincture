@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import hashlib
 import hmac
+import json
 import logging
 import shutil
 import tempfile
@@ -20,13 +21,14 @@ from starlette.background import BackgroundTask
 
 from . import __version__, config, db, formats
 from .inputs import extract_urls
-from .worker import Worker
+from .worker import Worker, item_dir, remove_output_file
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("tincture")
 
 STATIC_DIR = Path(__file__).parent / "static"
-COOKIE = "tincture_session"
+SESSION_COOKIE = "tincture_session"
+USER_COOKIE = "tincture_user"
 CLEANUP_EVERY = 300
 
 worker = Worker(config.CONCURRENCY)
@@ -58,27 +60,35 @@ def retention_hours() -> float:
 
 def expires_at(item: dict) -> float | None:
     hours = retention_hours()
-    if item["status"] != "done" or item["pinned"] or not hours or not item["finished_at"]:
+    last = item.get("touched_at") or item.get("finished_at")
+    if item["status"] != "done" or item["pinned"] or not hours or not last:
         return None
-    return item["finished_at"] + hours * 3600
+    return last + hours * 3600
+
+
+def expire_item(item: dict) -> None:
+    shutil.rmtree(item_dir(item["id"]), ignore_errors=True)
+    db.update_item(item["id"], status="expired", source_file=None, stage=None)
+    for out in db.outputs_for(item["id"]):
+        if out["status"] == "done":
+            db.update_output(out["id"], status="expired", filename=None, filesize=None)
 
 
 def cleanup_once() -> dict:
     now = time.time()
     expired = purged = 0
-    for item in db.by_status("done"):
+    for item in db.items_by_status("done"):
         exp = expires_at(item)
-        if exp and exp <= now:
-            shutil.rmtree(config.FILES_DIR / item["id"], ignore_errors=True)
-            db.update(item["id"], status="expired", filename=None, filesize=None)
+        if exp and exp <= now and not any(o["status"] in ("queued", "processing") for o in db.outputs_for(item["id"])):
+            expire_item(item)
             expired += 1
     cutoff = now - config.HISTORY_DAYS * 86400
-    for item in db.by_status("expired", "error"):
-        if (item["finished_at"] or item["created_at"]) < cutoff:
-            db.delete(item["id"])
+    for item in db.items_by_status("expired", "error"):
+        if (item["touched_at"] or item["finished_at"] or item["created_at"]) < cutoff:
+            shutil.rmtree(item_dir(item["id"]), ignore_errors=True)
+            db.delete_item(item["id"])
             purged += 1
-    # Remove folders that no longer belong to a live item.
-    live = {i["id"] for i in db.by_status("queued", "processing", "done")}
+    live = {i["id"] for i in db.items_by_status("queued", "processing", "done", "error")}
     for d in config.FILES_DIR.iterdir():
         if d.is_dir() and d.name not in live:
             shutil.rmtree(d, ignore_errors=True)
@@ -96,7 +106,7 @@ async def _cleanup_loop() -> None:
         await asyncio.sleep(CLEANUP_EVERY)
 
 
-# --------------------------------------------------------------------- auth
+# ------------------------------------------------------------ password auth
 def _session_token() -> str:
     pw = hashlib.sha256(config.APP_PASSWORD.encode()).digest()
     return hmac.new(config.secret_key(), b"session-v1:" + pw, hashlib.sha256).hexdigest()
@@ -105,7 +115,7 @@ def _session_token() -> str:
 def _authed(request: Request) -> bool:
     if not config.APP_PASSWORD:
         return True
-    return hmac.compare_digest(request.cookies.get(COOKIE, ""), _session_token())
+    return hmac.compare_digest(request.cookies.get(SESSION_COOKIE, ""), _session_token())
 
 
 OPEN_PATHS = {"/api/config", "/api/login", "/api/logout", "/healthz"}
@@ -123,36 +133,165 @@ class LoginBody(BaseModel):
     password: str
 
 
+def _secure(request: Request) -> bool:
+    return request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
+
+
 @app.post("/api/login")
 async def login(body: LoginBody, request: Request):
     if not config.APP_PASSWORD:
         return {"ok": True}
     if not hmac.compare_digest(body.password.encode(), config.APP_PASSWORD.encode()):
-        await asyncio.sleep(1)  # slow down guessing
+        await asyncio.sleep(1)
         raise HTTPException(401, "Wrong password")
     resp = JSONResponse({"ok": True})
-    secure = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
-    resp.set_cookie(COOKIE, _session_token(), max_age=30 * 86400, httponly=True, samesite="lax", secure=secure)
+    resp.set_cookie(SESSION_COOKIE, _session_token(), max_age=30 * 86400, httponly=True, samesite="lax",
+                    secure=_secure(request))
     return resp
 
 
 @app.post("/api/logout")
 async def logout():
     resp = JSONResponse({"ok": True})
-    resp.delete_cookie(COOKIE)
+    resp.delete_cookie(SESSION_COOKIE)
     return resp
 
 
-# ------------------------------------------------------------------ config
+# ----------------------------------------------------------------- profiles
+def sso_name(request: Request) -> str | None:
+    if not config.USER_HEADER:
+        return None
+    name = request.headers.get(config.USER_HEADER, "").strip()
+    return name[:40] or None
+
+
+def current_user(request: Request) -> dict | None:
+    """Proxy-provided identity wins; otherwise the profile picked in this browser."""
+    name = sso_name(request)
+    if name:
+        user = db.user_by_name(name)
+        if not user:
+            with contextlib.suppress(Exception):
+                user = db.create_user(name, source="sso")
+            user = user or db.user_by_name(name)
+        elif user["source"] != "sso":
+            db.update_user(user["id"], source="sso")
+    else:
+        user = db.get_user(request.cookies.get(USER_COOKIE))
+    if user and (time.time() - (user.get("last_seen") or 0)) > 60:
+        db.update_user(user["id"], last_seen=time.time())
+    return user
+
+
+def require_user(request: Request) -> dict:
+    user = current_user(request)
+    if not user:
+        raise HTTPException(409, "Pick or create a profile first.")
+    return user
+
+
+def _public_user(u: dict) -> dict:
+    return {k: u.get(k) for k in ("id", "name", "color", "source", "created_at", "last_seen", "item_count",
+                                   "file_count", "last_active")}
+
+
+def _clean_name(name: str) -> str:
+    name = " ".join((name or "").split())[:40]
+    if not name:
+        raise HTTPException(400, "Give the profile a name.")
+    return name
+
+
+class UserBody(BaseModel):
+    name: str | None = None
+    color: str | None = None
+
+
+def _select_response(user: dict, request: Request) -> JSONResponse:
+    resp = JSONResponse({"me": _public_user(user)})
+    resp.set_cookie(USER_COOKIE, user["id"], max_age=365 * 86400, samesite="lax", secure=_secure(request))
+    return resp
+
+
+@app.post("/api/users")
+async def create_user(body: UserBody, request: Request):
+    name = _clean_name(body.name)
+    if db.user_by_name(name):
+        raise HTTPException(409, f"There's already a profile called {name}.")
+    return _select_response(db.create_user(name), request)
+
+
+@app.post("/api/users/{uid}/select")
+async def select_user(uid: str, request: Request):
+    if sso_name(request):
+        raise HTTPException(409, "You're signed in through the proxy, so your profile is fixed.")
+    user = db.get_user(uid)
+    if not user:
+        raise HTTPException(404, "No such profile")
+    return _select_response(user, request)
+
+
+@app.patch("/api/users/{uid}")
+async def update_user(uid: str, body: UserBody, request: Request):
+    me = require_user(request)
+    if me["id"] != uid:
+        raise HTTPException(403, "You can only rename your own profile.")
+    fields = {}
+    if body.name is not None:
+        name = _clean_name(body.name)
+        other = db.user_by_name(name)
+        if other and other["id"] != uid:
+            raise HTTPException(409, f"There's already a profile called {name}.")
+        if me["source"] == "sso" and name.lower() != me["name"].lower():
+            raise HTTPException(409, "This profile's name comes from your sign-in and can't be changed here.")
+        fields["name"] = name
+    if body.color and body.color in db.COLORS:
+        fields["color"] = body.color
+    db.update_user(uid, **fields)
+    return {"me": _public_user(db.get_user(uid))}
+
+
+@app.post("/api/users/signout")
+async def forget_profile():
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(USER_COOKIE)
+    return resp
+
+
+class PrefsBody(BaseModel):
+    options: dict
+
+
+@app.put("/api/me/prefs")
+async def put_prefs(body: PrefsBody, request: Request):
+    me = require_user(request)
+    try:
+        opts = formats.normalize(body.options)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    opts["trim_start"] = opts["trim_end"] = None  # trims are per-file, not a default
+    db.update_user(me["id"], prefs={"options": opts})
+    return {"options": opts}
+
+
+def user_defaults(user: dict | None) -> dict:
+    fallback = {"format": db.get_setting("default_format", config.DEFAULT_FORMAT),
+                "quality": db.get_setting("default_quality", config.DEFAULT_QUALITY)}
+    base = formats.normalize(fallback)
+    if user and user["prefs"].get("options"):
+        with contextlib.suppress(ValueError):
+            return formats.normalize(user["prefs"]["options"], base)
+    return base
+
+
+# ------------------------------------------------------------------- config
 def _settings() -> dict:
-    fmt, quality = formats.normalize(
-        db.get_setting("default_format", config.DEFAULT_FORMAT),
-        db.get_setting("default_quality", config.DEFAULT_QUALITY),
-    )
+    d = formats.normalize({"format": db.get_setting("default_format", config.DEFAULT_FORMAT),
+                           "quality": db.get_setting("default_quality", config.DEFAULT_QUALITY)})
     return {
         "retention_hours": retention_hours(),
-        "default_format": fmt,
-        "default_quality": quality,
+        "default_format": d["format"],
+        "default_quality": d["quality"],
         "history_days": config.HISTORY_DAYS,
         "has_cookies": config.COOKIES_PATH.exists(),
     }
@@ -163,7 +302,16 @@ async def get_config(request: Request):
     authed = _authed(request)
     data = {"version": __version__, "auth_required": bool(config.APP_PASSWORD), "authenticated": authed}
     if authed:
-        data |= {"formats": formats.public(), "settings": _settings(), "max_batch": config.MAX_BATCH}
+        me = current_user(request)
+        data |= {
+            "options": formats.public(),
+            "settings": _settings(),
+            "max_batch": config.MAX_BATCH,
+            "me": _public_user(me) if me else None,
+            "my_defaults": user_defaults(me),
+            "sso": bool(sso_name(request)),
+            "colors": db.COLORS,
+        }
     return data
 
 
@@ -180,9 +328,9 @@ async def put_settings(body: SettingsBody):
             raise HTTPException(400, "Retention must be between 0 (keep forever) and 8760 hours")
         db.set_setting("retention_hours", str(body.retention_hours))
     if body.default_format is not None:
-        fmt, quality = formats.normalize(body.default_format, body.default_quality)
-        db.set_setting("default_format", fmt)
-        db.set_setting("default_quality", quality)
+        o = formats.normalize({"format": body.default_format, "quality": body.default_quality})
+        db.set_setting("default_format", o["format"])
+        db.set_setting("default_quality", o["quality"])
     await asyncio.to_thread(cleanup_once)
     return _settings()
 
@@ -206,93 +354,209 @@ async def delete_cookies():
     return _settings()
 
 
-# ------------------------------------------------------------------- items
-def _public(item: dict) -> dict:
+# ------------------------------------------------------------------ library
+def _public_output(o: dict) -> dict:
     return {
-        **{k: item[k] for k in (
-            "id", "url", "status", "stage", "progress", "title", "uploader", "platform", "duration",
-            "thumbnail", "format", "quality", "filename", "filesize", "error", "batch_id",
-            "created_at", "finished_at",
-        )},
-        "pinned": bool(item["pinned"]),
-        "format_label": formats.describe(item["format"], item["quality"]),
-        "expires_at": expires_at(item),
+        "id": o["id"], "item_id": o["item_id"], "user_id": o["user_id"], "status": o["status"],
+        "progress": o["progress"], "options": o["options"], "label": formats.describe(o["options"]),
+        "filename": Path(o["filename"]).name if o.get("filename") else None,
+        "filesize": o["filesize"], "error": o["error"], "created_at": o["created_at"],
+        "finished_at": o["finished_at"],
     }
 
 
-@app.get("/api/items")
-async def list_items():
-    return {"items": [_public(i) for i in db.all_items()], "now": time.time()}
+def _public_item(item: dict, outputs: list[dict]) -> dict:
+    keys = ("id", "url", "user_id", "status", "stage", "progress", "title", "uploader", "platform", "duration",
+            "thumbnail", "error", "batch_id", "created_at", "finished_at", "touched_at")
+    return {
+        **{k: item.get(k) for k in keys},
+        "pinned": bool(item["pinned"]),
+        "expires_at": expires_at(item),
+        "has_source": bool(item.get("source_file")),
+        "outputs": [_public_output(o) for o in outputs],
+    }
 
 
-def _enqueue(urls: list[str], fmt: str | None, quality: str | None) -> dict:
+@app.get("/api/library")
+async def library(request: Request):
+    me = current_user(request)
+    items = db.all_items()
+    by_item: dict[str, list[dict]] = {}
+    for o in db.all_outputs():
+        by_item.setdefault(o["item_id"], []).append(o)
+    return {
+        "me": _public_user(me) if me else None,
+        "users": [_public_user(u) for u in db.all_users()],
+        "items": [_public_item(i, by_item.get(i["id"], [])) for i in items],
+        "now": time.time(),
+    }
+
+
+def _options(raw: dict | None, user: dict) -> dict:
+    try:
+        return formats.normalize(raw, user_defaults(user))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+def _enqueue(urls: list[str], opts: dict, user: dict) -> dict:
     if not urls:
         raise HTTPException(400, "No links found. Paste a URL starting with http:// or https://")
     if len(urls) > config.MAX_BATCH:
         raise HTTPException(400, f"Too many links ({len(urls)}); the limit is {config.MAX_BATCH} at a time")
-    fmt, quality = formats.normalize(
-        fmt or db.get_setting("default_format", config.DEFAULT_FORMAT),
-        quality if quality is not None else db.get_setting("default_quality", config.DEFAULT_QUALITY),
-    )
     batch_id = db.new_id() if len(urls) > 1 else None
     ids = []
     for url in urls:
-        item_id = db.create_item(url, fmt, quality, batch_id)
-        worker.enqueue(item_id)
+        item_id = db.create_item(url, user["id"], batch_id)
+        db.create_output(item_id, user["id"], opts)
+        worker.fetch(item_id)
         ids.append(item_id)
+    # The last options used become this person's defaults (minus trims).
+    db.update_user(user["id"], prefs={"options": {**opts, "trim_start": None, "trim_end": None}})
     return {"added": len(ids), "ids": ids, "batch_id": batch_id}
 
 
 class SubmitBody(BaseModel):
     text: str | None = None
     urls: list[str] | None = None
+    options: dict | None = None
+    # v1 compatibility
     format: str | None = None
     quality: str | None = None
 
 
 @app.post("/api/items")
-async def submit(body: SubmitBody):
+async def submit(body: SubmitBody, request: Request):
+    user = require_user(request)
+    raw = dict(body.options or {})
+    if body.format:
+        raw.setdefault("format", body.format)
+    if body.quality is not None:
+        raw.setdefault("quality", body.quality)
     urls = extract_urls("\n".join(body.urls or []) + "\n" + (body.text or ""))
-    return _enqueue(urls, body.format, body.quality)
+    return _enqueue(urls, _options(raw, user), user)
 
 
 @app.post("/api/items/upload")
-async def submit_file(
-    file: UploadFile = File(...),
-    format: str | None = Form(None),
-    quality: str | None = Form(None),
-):
+async def submit_file(request: Request, file: UploadFile = File(...), options: str | None = Form(None),
+                      format: str | None = Form(None), quality: str | None = Form(None)):
+    user = require_user(request)
     data = await file.read(config.MAX_UPLOAD_BYTES + 1)
     if len(data) > config.MAX_UPLOAD_BYTES:
         raise HTTPException(413, "File too large (2 MB max for link lists)")
-    return _enqueue(extract_urls(data.decode("utf-8", "replace")), format, quality)
+    try:
+        raw = json.loads(options) if options else {}
+    except ValueError:
+        raise HTTPException(400, "Bad options")
+    if format:
+        raw.setdefault("format", format)
+    if quality is not None:
+        raw.setdefault("quality", quality)
+    return _enqueue(extract_urls(data.decode("utf-8", "replace")), _options(raw, user), user)
 
 
-def _get_or_404(item_id: str) -> dict:
-    item = db.get(item_id)
+def _item_or_404(item_id: str) -> dict:
+    item = db.get_item(item_id)
     if not item:
         raise HTTPException(404, "Not found")
     return item
 
 
-@app.delete("/api/items/{item_id}")
-async def remove(item_id: str):
-    _get_or_404(item_id)
-    worker.cancel(item_id)
-    db.delete(item_id)
-    shutil.rmtree(config.FILES_DIR / item_id, ignore_errors=True)
+def _output_or_404(oid: str) -> dict:
+    out = db.get_output(oid)
+    if not out:
+        raise HTTPException(404, "Not found")
+    return out
+
+
+def _can_manage_item(user: dict, item: dict) -> bool:
+    return item["user_id"] in (None, user["id"])
+
+
+@app.post("/api/items/{item_id}/reprocess")
+async def reprocess(item_id: str, request: Request):
+    """Fetch the post again and rebuild every file made from it, with the same settings."""
+    require_user(request)
+    item = _item_or_404(item_id)
+    if item["status"] in ("queued", "processing"):
+        raise HTTPException(409, "Already being fetched")
+    outs = db.outputs_for(item_id)
+    if any(o["status"] == "processing" for o in outs):
+        raise HTTPException(409, "A file from this video is still converting; try again in a moment.")
+    shutil.rmtree(item_dir(item_id), ignore_errors=True)
+    for o in outs:
+        db.update_output(o["id"], status="queued", progress=0, filename=None, filesize=None, error=None,
+                         finished_at=None)
+    db.update_item(item_id, status="queued", stage=None, progress=0, error=None, source_file=None)
+    worker.fetch(item_id)
     return {"ok": True}
 
 
-@app.post("/api/items/{item_id}/retry")
-async def retry(item_id: str):
-    item = _get_or_404(item_id)
-    if item["status"] in ("queued", "processing"):
+class OptionsBody(BaseModel):
+    options: dict
+
+
+@app.post("/api/items/{item_id}/outputs")
+async def new_output(item_id: str, body: OptionsBody, request: Request):
+    """The wrench: make another file from this post with different settings."""
+    user = require_user(request)
+    item = _item_or_404(item_id)
+    try:
+        opts = formats.normalize(body.options)  # exactly what was asked; no profile defaults mixed in
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    oid = db.create_output(item_id, user["id"], opts)
+    if item["status"] == "done" and item.get("source_file"):
+        worker.convert(oid)
+    elif item["status"] in ("error", "expired"):
+        db.update_item(item_id, status="queued", stage=None, progress=0, error=None, source_file=None)
+        worker.fetch(item_id)
+    # queued/processing: the fetch will pick this output up when it finishes
+    return {"id": oid}
+
+
+@app.post("/api/outputs/{oid}/retry")
+async def retry_output(oid: str, request: Request):
+    require_user(request)
+    out = _output_or_404(oid)
+    if out["status"] in ("queued", "processing"):
         raise HTTPException(409, "Already in progress")
-    db.update(item_id, status="queued", stage=None, progress=0, error=None, filename=None,
-              filesize=None, finished_at=None)
-    worker.enqueue(item_id)
-    return _public(db.get(item_id))
+    remove_output_file(out)
+    db.update_output(oid, status="queued", progress=0, filename=None, filesize=None, error=None, finished_at=None)
+    item = db.get_item(out["item_id"])
+    if item["status"] in ("error", "expired"):
+        db.update_item(item["id"], status="queued", stage=None, progress=0, error=None, source_file=None)
+        worker.fetch(item["id"])
+    elif item["status"] == "done":
+        worker.convert(oid)
+    return {"ok": True}
+
+
+@app.delete("/api/outputs/{oid}")
+async def delete_output(oid: str, request: Request):
+    user = require_user(request)
+    out = _output_or_404(oid)
+    item = db.get_item(out["item_id"])
+    if out["user_id"] not in (None, user["id"]) and not (item and _can_manage_item(user, item)):
+        raise HTTPException(403, "Only the person who made this file (or added the video) can delete it.")
+    worker.cancel(oid)
+    remove_output_file(out)
+    db.delete_output(oid)
+    return {"ok": True}
+
+
+@app.delete("/api/items/{item_id}")
+async def remove_item(item_id: str, request: Request):
+    user = require_user(request)
+    item = _item_or_404(item_id)
+    if not _can_manage_item(user, item):
+        raise HTTPException(403, "Only the person who added this video can remove it.")
+    worker.cancel(item_id)
+    for o in db.outputs_for(item_id):
+        worker.cancel(o["id"])
+    db.delete_item(item_id)
+    shutil.rmtree(item_dir(item_id), ignore_errors=True)
+    return {"ok": True}
 
 
 class PinBody(BaseModel):
@@ -300,10 +564,11 @@ class PinBody(BaseModel):
 
 
 @app.post("/api/items/{item_id}/pin")
-async def pin(item_id: str, body: PinBody):
-    _get_or_404(item_id)
-    db.update(item_id, pinned=int(body.pinned))
-    return _public(db.get(item_id))
+async def pin(item_id: str, body: PinBody, request: Request):
+    require_user(request)
+    _item_or_404(item_id)
+    db.update_item(item_id, pinned=int(body.pinned))
+    return {"ok": True}
 
 
 class BulkBody(BaseModel):
@@ -311,61 +576,60 @@ class BulkBody(BaseModel):
 
 
 @app.post("/api/items/bulk")
-async def bulk(body: BulkBody):
-    statuses = {
-        "clear_failed": ("error",),
-        "clear_expired": ("expired",),
-        "clear_finished": ("done", "error", "expired"),
-    }.get(body.action)
+async def bulk(body: BulkBody, request: Request):
+    """Clears only the current profile's own videos."""
+    user = require_user(request)
+    statuses = {"clear_failed": ("error",), "clear_expired": ("expired",),
+                "clear_finished": ("done", "error", "expired")}.get(body.action)
     if not statuses:
         raise HTTPException(400, "Unknown action")
     removed = 0
-    for item in db.by_status(*statuses):
-        if body.action == "clear_finished" and item["pinned"]:
+    for item in db.items_by_status(*statuses):
+        if item["user_id"] != user["id"] or (body.action == "clear_finished" and item["pinned"]):
             continue
-        db.delete(item["id"])
-        shutil.rmtree(config.FILES_DIR / item["id"], ignore_errors=True)
+        if any(o["status"] in ("queued", "processing") for o in db.outputs_for(item["id"])):
+            continue
+        db.delete_item(item["id"])
+        shutil.rmtree(item_dir(item["id"]), ignore_errors=True)
         removed += 1
     return {"removed": removed}
 
 
-def _file_path(item: dict) -> Path:
-    if item["status"] != "done" or not item["filename"]:
+# -------------------------------------------------------------------- files
+MEDIA_TYPES = {
+    ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".mp4": "audio/mp4", ".opus": "audio/ogg",
+    ".ogg": "audio/ogg", ".flac": "audio/flac", ".wav": "audio/wav", ".webm": "audio/webm",
+    ".aac": "audio/aac", ".mka": "audio/x-matroska",
+}
+
+
+def _file_path(out: dict) -> Path:
+    if out["status"] != "done" or not out["filename"]:
         raise HTTPException(404, "Audio not available")
-    path = (config.FILES_DIR / item["id"] / item["filename"]).resolve()
+    path = (config.FILES_DIR / out["filename"]).resolve()
     if config.FILES_DIR.resolve() not in path.parents or not path.exists():
         raise HTTPException(404, "Audio file missing")
     return path
 
 
-MEDIA_TYPES = {
-    ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".mp4": "audio/mp4", ".opus": "audio/ogg",
-    ".ogg": "audio/ogg", ".flac": "audio/flac", ".wav": "audio/wav", ".webm": "audio/webm",
-    ".aac": "audio/aac",
-}
-
-
-@app.get("/api/items/{item_id}/audio")
-async def audio(item_id: str, download: bool = False):
-    item = _get_or_404(item_id)
-    path = _file_path(item)
-    return FileResponse(
-        path,
-        media_type=MEDIA_TYPES.get(path.suffix.lower(), "application/octet-stream"),
-        filename=path.name,
-        content_disposition_type="attachment" if download else "inline",
-    )
+@app.get("/api/outputs/{oid}/audio")
+async def audio(oid: str, download: bool = False):
+    path = _file_path(_output_or_404(oid))
+    return FileResponse(path, media_type=MEDIA_TYPES.get(path.suffix.lower(), "application/octet-stream"),
+                        filename=path.name, content_disposition_type="attachment" if download else "inline")
 
 
 @app.get("/api/zip")
-async def zip_items(ids: str = ""):
-    wanted = [i for i in ids.split(",") if i] or [i["id"] for i in db.by_status("done")]
+async def zip_outputs(ids: str = ""):
+    wanted = [i for i in ids.split(",") if i]
+    if not wanted:
+        raise HTTPException(400, "Nothing selected")
     paths: list[Path] = []
-    for item_id in wanted[:1000]:
-        item = db.get(item_id)
-        if item and item["status"] == "done":
+    for oid in wanted[:2000]:
+        out = db.get_output(oid)
+        if out and out["status"] == "done":
             with contextlib.suppress(HTTPException):
-                paths.append(_file_path(item))
+                paths.append(_file_path(out))
     if not paths:
         raise HTTPException(404, "Nothing ready to download")
 

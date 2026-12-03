@@ -27,6 +27,10 @@ MAX_BATCH = max(1, _int("TINCTURE_MAX_BATCH", 500))
 MAX_UPLOAD_BYTES = 2 * 1024 * 1024  # link lists, not media
 
 APP_PASSWORD = os.getenv("TINCTURE_PASSWORD", "")
+# Request header carrying a username set by an authenticating reverse proxy
+# (e.g. X-Auth-User, Remote-User). When present, that profile is used automatically.
+# Set to an empty string to ignore such headers.
+USER_HEADER = os.getenv("TINCTURE_USER_HEADER", "X-Auth-User")
 DEFAULT_FORMAT = os.getenv("TINCTURE_DEFAULT_FORMAT", "mp3")
 DEFAULT_QUALITY = os.getenv("TINCTURE_DEFAULT_QUALITY", "")
 

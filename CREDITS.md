@@ -18,6 +18,7 @@ Tincture is a thin layer over excellent open-source work.
 
 Sample content in the screenshots: "Flickermood", "Soulhack" and "Journeyman" by
 [Forss](https://soundcloud.com/forss), "Me at the zoo" (the first YouTube video), and a public TikTok
-from @scout2015. These are the public test fixtures yt-dlp's own test suite uses.
+from @scout2015. These are the public test fixtures yt-dlp's own test suite uses. The profiles
+(Alice, Bob, Carol) are made up for the screenshots.
 
 Built by [@grioghar](https://github.com/grioghar) with help from Claude (Anthropic).

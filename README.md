@@ -10,18 +10,28 @@
   Self-hosted · runs in a Proxmox LXC or Docker · paste a link, a list, or a JSON blob · get an MP3 (or M4A, Opus, FLAC, WAV)
 </p>
 
-![Tincture in light mode](docs/screenshots/light.png)
+![Your videos: each post with the files made from it](docs/screenshots/library.jpg)
 
 Tincture is a small web app for your home lab. Drop in one link, a pile of links, a `.txt` file or a
 JSON blob, and it pulls the audio track out of each post (Instagram, TikTok, X/Twitter, YouTube,
 Facebook, Reddit, Threads, SoundCloud, Vimeo, Twitch clips, and the
 [~1,800 other sites yt-dlp supports](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md)).
-Everything lands in a history list that doubles as a playlist. Files are deleted automatically after
-**24 hours** by default, and you can change that.
+Each person has a profile. Every video keeps its source audio, so you can make as many versions as you
+like (an MP3 for the phone, a 24-bit WAV for the editor, a trimmed mono clip) without downloading it
+again. A shared **History** panel shows who converted what, with every file ready to play or download.
+Files are deleted automatically after **24 hours** by default, and you can change that.
 
 ## Features
 
-- **One job:** paste a link and get the audio. No accounts, no tracking, no ads.
+- **One job:** paste a link and get the audio. No tracking, no ads.
+- **Profiles:** pick or create one (“Who's using Tincture?”), with no passwords to manage. Behind a sign-in
+  proxy (Plex auth, Authelia, Authentik…) the profile is chosen automatically from the signed-in username.
+- **🔧 Wrench, for a new file with different settings:** format, bitrate, **sample rate**, **channels**
+  (mono/stereo), **bit depth** (FLAC/WAV), **loudness normalization** (EBU R128) and **trim** (start/end).
+  It works from the saved source, so it's quick and doesn't download anything again.
+- **↻ Reprocess:** fetch the post again from its URL and rebuild all of its files with the same settings.
+- **History panel:** on the main page, visible to everyone. It groups people with the videos they converted
+  and the files they made, filtered by person and searchable.
 - **Bulk input:** a single URL, many URLs (one per line, or mixed into any text), an uploaded `.txt`/`.json`
   file, or a pasted JSON blob. Drag and drop a file anywhere on the page.
 - **Formats and bitrates:**
@@ -35,21 +45,25 @@ Everything lands in a history list that doubles as a playlist. Files are deleted
   | WAV | uncompressed | DAWs and video editors |
   | Original | no re-encode | Exactly what the site served |
 
-- **Playlist and history:** play in the browser, *Play all* queues everything that's ready, prev/next
-  and media keys work, and entries show title, uploader, platform, duration, size and time to expiry.
-- **Auto-expiry:** files are kept for a set time (default 24 h, from 1 hour to forever). Expired
-  entries stay in history for 30 days with a one-click re-fetch. Pin an item 📌 to keep it forever.
+- **Playlist:** play in the browser, *Play all* queues your videos, prev/next and media keys work, and
+  each entry shows title, uploader, platform, duration, size and time to expiry.
+- **Auto-expiry:** files are kept for a set time after the last file was made from a video (default 24 h,
+  anywhere from 1 hour to forever). Expired videos stay in history for 30 days; making a file from one
+  fetches it again. Pin a video 📌 to keep it forever.
 - **Download all as .zip**, filtered by the current tab or search.
 - **Carousels and threads:** posts with several clips produce one entry per clip.
 - **Optional password**, a cookies.txt upload for login-walled posts, light and dark themes, and a mobile layout.
 
 <table>
   <tr>
-    <td><img src="docs/screenshots/dark.png" alt="Dark mode"></td>
-    <td width="28%"><img src="docs/screenshots/mobile.jpg" alt="Mobile"></td>
+    <td><img src="docs/screenshots/history.jpg" alt="History panel: everyone's videos and files, grouped by person"></td>
+    <td width="26%" rowspan="2"><img src="docs/screenshots/mobile.jpg" alt="Phone layout"></td>
   </tr>
   <tr>
-    <td colspan="2"><img src="docs/screenshots/settings.jpg" alt="Settings"></td>
+    <td><img src="docs/screenshots/wrench.jpg" alt="The wrench: sample rate, channels, bit depth, normalization, trim"></td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="docs/screenshots/profiles.jpg" alt="Profile picker"></td>
   </tr>
 </table>
 
@@ -135,10 +149,26 @@ Needs `ffmpeg` on your `PATH`. Installing [Deno](https://deno.com) helps with Yo
    - **Nginx Proxy Manager:** *Add Proxy Host* → domain `tincture.grio.co`, scheme `http`, forward
      host = container IP, port `8080`, enable *Block Common Exploits*. On the SSL tab request a
      certificate and enable *Force SSL*.
-3. **If it's reachable from the internet, set `TINCTURE_PASSWORD`.** Tincture fetches any URL you
-   give it, so don't leave it open to the world.
+3. **If it's reachable from the internet, protect it:** put a sign-in in front (as below), or set
+   `TINCTURE_PASSWORD`. Tincture fetches any URL you give it, so don't leave it open to the world.
 
-Tincture honours `X-Forwarded-Proto`, so the login cookie is marked `Secure` behind HTTPS.
+Tincture honours `X-Forwarded-Proto`, so its cookies are marked `Secure` behind HTTPS.
+
+### Automatic profiles behind a sign-in proxy
+
+When a request arrives with an `X-Auth-User` header (configurable with `TINCTURE_USER_HEADER`),
+Tincture uses or creates the profile with that name and skips the picker. With nginx/NPM `auth_request`,
+copy the header from the auth response into the request. Use `more_set_input_headers` (OpenResty and NPM
+include it), because a server-level `proxy_set_header` is ignored once a `location` sets its own:
+
+```nginx
+auth_request /__auth;
+auth_request_set $auth_user $upstream_http_x_auth_user;
+more_set_input_headers "X-Auth-User: $auth_user";   # also strips any value a client sends
+```
+
+Profiles are for convenience, not security: anyone who can reach Tincture can choose any profile.
+Access control belongs in the proxy or `TINCTURE_PASSWORD`.
 
 ---
 
@@ -154,12 +184,13 @@ Set these in `.env` (Docker) or `/etc/tincture/tincture.env` (LXC). All are opti
 | `TINCTURE_HISTORY_DAYS` | `30` | How long expired/failed entries stay listed |
 | `TINCTURE_CONCURRENCY` | `2` | Links processed at once |
 | `TINCTURE_MAX_BATCH` | `500` | Most links per submission |
-| `TINCTURE_DEFAULT_FORMAT` | `mp3` | `mp3`, `m4a`, `opus`, `flac`, `wav`, `original` |
-| `TINCTURE_DEFAULT_QUALITY` | `0` | See the format table above |
+| `TINCTURE_DEFAULT_FORMAT` | `mp3` | Starting format for new profiles: `mp3`, `m4a`, `opus`, `flac`, `wav`, `original` |
+| `TINCTURE_DEFAULT_QUALITY` | `0` | See the format table above. After that, each profile remembers its own last-used settings. |
 | `TINCTURE_PORT` / `TINCTURE_HOST` | `8080` / `0.0.0.0` | Listen address |
 | `TINCTURE_DATA_DIR` | `/data` (Docker), `/var/lib/tincture` (LXC) | Database, audio and cookies |
 | `TINCTURE_YTDLP_AUTO_UPDATE` | `true` | Docker only: update yt-dlp on start |
 | `TINCTURE_TRUSTED_PROXIES` | `*` | IPs allowed to set `X-Forwarded-*` |
+| `TINCTURE_USER_HEADER` | `X-Auth-User` | Header naming the signed-in user (set by your proxy); empty to ignore |
 
 ### Input formats
 
@@ -191,22 +222,35 @@ Netscape-format `cookies.txt` exported from a browser that's signed in to the si
 ## API
 
 The UI uses a small JSON API, and you can call it too (for example from iOS Shortcuts). With a password set,
-`POST /api/login` first and keep the cookie.
+`POST /api/login` first and keep the cookie. Actions that create things need a profile: select one with
+`POST /api/users/{id}/select` (which sets a cookie) or send the `X-Auth-User` header.
 
 | Method & path | Body / query | |
 |---|---|---|
-| `POST /api/items` | `{"text": "...", "urls": [...], "format": "mp3", "quality": "0"}` | Queue links |
-| `POST /api/items/upload` | multipart `file`, `format`, `quality` | Queue links from a file |
-| `GET /api/items` | | Everything in history |
-| `GET /api/items/{id}/audio` | `?download=1` | Stream (supports Range) or download |
-| `POST /api/items/{id}/retry` · `/pin` | `{"pinned": true}` | Re-fetch · keep forever |
-| `DELETE /api/items/{id}` | | Cancel or remove |
-| `GET /api/zip` | `?ids=a,b,c` | Zip of ready files |
-| `PUT /api/settings` | `{"retention_hours": 24, ...}` | Change settings |
+| `GET /api/library` | | Everything: users, videos, and each video's files |
+| `POST /api/users` | `{"name": "Sam"}` | Create a profile and select it |
+| `POST /api/users/{id}/select` | | Select a profile |
+| `POST /api/items` | `{"text": "...", "urls": [...], "options": {...}}` | Queue links |
+| `POST /api/items/upload` | multipart `file`, `options` (JSON) | Queue links from a file |
+| `POST /api/items/{id}/outputs` | `{"options": {...}}` | 🔧 Make a new file from a video |
+| `POST /api/items/{id}/reprocess` | | ↻ Fetch the post again and rebuild its files |
+| `POST /api/items/{id}/pin` | `{"pinned": true}` | Keep forever |
+| `DELETE /api/items/{id}` | | Remove a video you added (and its files) |
+| `GET /api/outputs/{id}/audio` | `?download=1` | Stream (supports Range) or download a file |
+| `POST /api/outputs/{id}/retry` · `DELETE /api/outputs/{id}` | | Remake or delete one file |
+| `GET /api/zip` | `?ids=<file ids>` | Zip of ready files |
+| `PUT /api/settings` | `{"retention_hours": 24}` | Change retention |
 | `GET /healthz` | | Health check |
 
+`options` (every field is optional):
+
+```json
+{"format": "mp3", "quality": "0", "sample_rate": "44100", "channels": "1",
+ "bit_depth": "", "normalize": true, "trim_start": "0:15", "trim_end": "1:30"}
+```
+
 ```bash
-curl -X POST https://tincture.grio.co/api/items \
+curl -X POST https://tincture.grio.co/api/items -H 'X-Auth-User: Sam' \
   -H 'content-type: application/json' -d '{"text":"https://www.tiktok.com/@x/video/123"}'
 ```
 
@@ -218,7 +262,11 @@ curl -X POST https://tincture.grio.co/api/items \
 - **Something that worked yesterday fails today** — the site changed. Update yt-dlp: on the LXC run
   `systemctl start tincture-update`; on Docker run `docker restart tincture`.
 - **No thumbnails** — some platforms block hot-linking. Only the preview is affected; the audio is fine.
-- **Disk filling up** — lower the retention or unpin old items. Audio lives in `<data>/files/<id>/`.
+- **Disk filling up** — lower the retention or unpin old videos. Each video lives in `<data>/files/<id>/`,
+  with its source audio in `source/` and one folder per file made from it.
+- **Upgrading from 1.x** — the database is migrated automatically on first start (a copy is kept as
+  `tincture.db.bak-v1-*`). Existing videos and files are moved into a profile called *Household*; rename it
+  from the profile menu.
 
 ## Legal
 

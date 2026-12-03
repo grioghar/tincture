@@ -30,7 +30,10 @@
         </div>
       </div>
       <div class="top-actions">
-        <button class="btn ghost" id="open-settings" title="Settings">⚙ Settings</button>
+        <button class="btn ghost me-btn" id="me-btn" title="Switch profile">
+          <span class="avatar" id="me-avatar">?</span><span id="me-name">Choose profile</span>
+        </button>
+        <button class="btn ghost" id="open-settings" title="Settings">⚙<span class="hide-sm"> Settings</span></button>
         <button class="btn ghost" id="logout" hidden>Sign out</button>
       </div>
     </header>
@@ -44,7 +47,8 @@
           <div class="pickers">
             <select id="format" aria-label="Format"></select>
             <select id="quality" aria-label="Quality"></select>
-            <span id="format-hint" class="hint"></span>
+            <button type="button" class="btn ghost" id="submit-options" title="Sample rate, channels, loudness, trim">🔧 Options</button>
+            <span id="options-summary" class="hint"></span>
           </div>
           <div class="submit-buttons">
             <label class="btn ghost file-btn">
@@ -57,7 +61,16 @@
         <p id="submit-msg" class="msg" hidden></p>
       </form>
 
-      <section class="list-head">
+      <section class="section">
+        <div class="section-head">
+          <h2>Your videos</h2>
+          <div class="list-actions">
+            <input id="search" type="search" placeholder="Search…" aria-label="Search your videos">
+            <button class="btn ghost" id="play-all">▶ Play all</button>
+            <a class="btn ghost" id="zip-all" href="#">⬇ Download all</a>
+            <button class="btn ghost" id="clear-menu-btn">Clear…</button>
+          </div>
+        </div>
         <div class="tabs" role="tablist">
           <button class="tab active" data-filter="all">All <span id="count-all"></span></button>
           <button class="tab" data-filter="ready">Ready <span id="count-ready"></span></button>
@@ -65,20 +78,26 @@
           <button class="tab" data-filter="failed">Failed <span id="count-failed"></span></button>
           <button class="tab" data-filter="expired">Expired <span id="count-expired"></span></button>
         </div>
-        <div class="list-actions">
-          <input id="search" type="search" placeholder="Search…" aria-label="Search">
-          <button class="btn ghost" id="play-all">▶ Play all</button>
-          <a class="btn ghost" id="zip-all" href="/api/zip">⬇ Download all (.zip)</a>
-          <button class="btn ghost" id="clear-menu-btn">Clear…</button>
+        <ul id="items" class="items"></ul>
+        <div id="empty" class="empty" hidden>
+          <p id="empty-title">Nothing here yet.</p>
+          <p class="hint">Paste a link from Instagram, TikTok, X, YouTube, Facebook, Reddit, Threads, SoundCloud, and
+            <a href="https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md" target="_blank" rel="noopener">many more</a>.</p>
         </div>
       </section>
 
-      <ul id="items" class="items"></ul>
-      <div id="empty" class="empty" hidden>
-        <p>Nothing here yet.</p>
-        <p class="hint">Paste a link from Instagram, TikTok, X, YouTube, Facebook, Reddit, Threads, SoundCloud, and
-          <a href="https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md" target="_blank" rel="noopener">many more</a>.</p>
-      </div>
+      <section class="section history card" id="history">
+        <div class="section-head">
+          <div>
+            <h2>History</h2>
+            <p class="hint">Everyone's videos and the files they made. Anyone can play, download, reprocess or make a new version.</p>
+          </div>
+          <input id="history-search" type="search" placeholder="Search history…" aria-label="Search history">
+        </div>
+        <div class="user-chips" id="user-chips"></div>
+        <div id="history-groups"></div>
+        <div id="history-empty" class="empty" hidden><p>No one has converted anything yet.</p></div>
+      </section>
     </main>
 
     <footer id="player" class="player" hidden>
@@ -96,9 +115,66 @@
     </footer>
   </div>
 
+  <!-- Profile picker -->
+  <dialog id="profiles" class="card dialog">
+    <form method="dialog" id="profiles-form">
+      <h2 id="profiles-title">Who's using Tincture?</h2>
+      <p class="hint" id="profiles-hint">Pick your profile so your videos and files are kept together. Everyone can see the shared history.</p>
+      <div id="sso-note" class="sso-note" hidden></div>
+      <div class="profile-grid" id="profile-grid"></div>
+      <div class="new-profile" id="new-profile">
+        <input id="new-profile-name" maxlength="40" placeholder="New profile name" autocomplete="off">
+        <button type="button" class="btn primary" id="new-profile-btn">Add profile</button>
+      </div>
+      <div class="rename-row" id="rename-row" hidden>
+        <input id="rename-name" maxlength="40" autocomplete="off" aria-label="Rename your profile">
+        <button type="button" class="btn ghost" id="rename-btn">Rename</button>
+      </div>
+      <p id="profiles-msg" class="msg" hidden></p>
+      <div class="dialog-buttons">
+        <button class="btn ghost" value="close" id="profiles-close">Close</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Conversion options (wrench) -->
+  <dialog id="options-dlg" class="card dialog">
+    <form method="dialog" id="options-form">
+      <h2 id="options-title">Extraction options</h2>
+      <p class="hint" id="options-sub"></p>
+      <div class="grid2">
+        <label class="field"><span>Format</span><select id="o-format"></select></label>
+        <label class="field" id="o-quality-wrap"><span>Bitrate</span><select id="o-quality"></select></label>
+        <label class="field" id="o-rate-wrap"><span>Sample rate</span><select id="o-rate"></select></label>
+        <label class="field" id="o-channels-wrap"><span>Channels</span><select id="o-channels"></select></label>
+        <label class="field" id="o-depth-wrap"><span>Bit depth</span><select id="o-depth"></select></label>
+        <label class="field check" id="o-normalize-wrap">
+          <span>Loudness</span>
+          <label class="checkbox"><input type="checkbox" id="o-normalize"> Normalize (EBU R128, −16 LUFS)</label>
+        </label>
+      </div>
+      <div class="field">
+        <span>Trim <small class="hint">(optional; seconds or mm:ss)</small></span>
+        <div class="trim">
+          <input id="o-trim-start" placeholder="Start, e.g. 0:15" autocomplete="off">
+          <span>to</span>
+          <input id="o-trim-end" placeholder="End, e.g. 1:30" autocomplete="off">
+        </div>
+      </div>
+      <p class="hint" id="o-hint"></p>
+      <p id="options-msg" class="msg" hidden></p>
+      <div class="dialog-buttons">
+        <button class="btn ghost" value="cancel" formnovalidate>Cancel</button>
+        <button class="btn primary" id="options-ok" value="ok">Create file</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Global settings -->
   <dialog id="settings" class="card dialog">
     <form method="dialog" id="settings-form">
       <h2>Settings</h2>
+      <p class="hint">These apply to everyone.</p>
       <label class="field">
         <span>Keep audio files for</span>
         <div class="retention">
@@ -112,15 +188,8 @@
           <button type="button" data-hours="720">30 days</button>
           <button type="button" data-hours="0">Forever</button>
         </div>
-        <small class="hint">After this, files are deleted and the entry stays in history (marked expired) for
-          <span id="history-days"></span> days so you can re-fetch it. Pinned items never expire.</small>
-      </label>
-      <label class="field">
-        <span>Default format</span>
-        <div class="pickers">
-          <select id="s-format"></select>
-          <select id="s-quality"></select>
-        </div>
+        <small class="hint">Counted from the last file made from a video. After that its files are deleted and it stays in
+          history, marked expired, for <span id="history-days"></span> days, so anyone can fetch it again. Pinned videos never expire.</small>
       </label>
       <div class="field">
         <span>Cookies (for private or login-walled posts)</span>
@@ -143,34 +212,14 @@
 
   <dialog id="clear-menu" class="card dialog small">
     <form method="dialog">
-      <h2>Clear history</h2>
-      <button class="btn ghost wide" value="clear_failed">Remove failed items</button>
-      <button class="btn ghost wide" value="clear_expired">Remove expired items</button>
+      <h2>Clear your videos</h2>
+      <p class="hint">Only affects videos you added.</p>
+      <button class="btn ghost wide" value="clear_failed">Remove failed videos</button>
+      <button class="btn ghost wide" value="clear_expired">Remove expired videos</button>
       <button class="btn danger wide" value="clear_finished">Remove everything finished (keeps pinned)</button>
       <button class="btn ghost wide" value="">Cancel</button>
     </form>
   </dialog>
-
-  <template id="item-tpl">
-    <li class="item">
-      <div class="thumb"><img loading="lazy" alt=""><button class="play" title="Play">▶</button></div>
-      <div class="body">
-        <div class="title-row">
-          <a class="title" target="_blank" rel="noopener noreferrer"></a>
-          <span class="badge"></span>
-        </div>
-        <div class="meta"></div>
-        <div class="bar" hidden><div></div></div>
-        <div class="err" hidden></div>
-      </div>
-      <div class="actions">
-        <a class="icon dl" title="Download">⬇</a>
-        <button class="icon pin" title="Keep forever">📌</button>
-        <button class="icon retry" title="Fetch again">↻</button>
-        <button class="icon del" title="Remove">✕</button>
-      </div>
-    </li>
-  </template>
 
   <script src="/app.js"></script>
 </body>
